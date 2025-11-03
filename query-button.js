@@ -2,7 +2,7 @@
 // @name         Query button
 // @namespace    local.query.ui
 // @version      0.4.0
-// @description  指定ページにAI切替と期間ラジオを追加してURLクエリを更新
+// @description  指定ページに設定ラジオを追加してURLクエリを更新
 // @match        *://*/*
 // @run-at       document-start
 // @grant        none
@@ -20,18 +20,22 @@
     panelTitle: '詳細 / 期間',
     matchPattern: /\/tags\/[^/]+\/artworks(?:\/|$)/i,
     dragHandle: { text: 'ドラッグ', title: 'ドラッグで移動' },
+    reloadOnChange: true,
   }
 
   const SECTIONS = [
     {
       name: 'detail',
       type: 'radio',
+      queryKey: 'order',
       options: [
         { value: 'detail_on', label: '詳細あり' },
-        { value: 'detail_off', label: '詳細なし' },
+        { value: 'detail_off', label: '詳細なし', isDefault: true },
       ],
-      fromQuery: (p) => ({ value: p.get('ai_type') === '1' ? 'detail_on' : 'detail_off' }),
-      toQuery: (s) => ({ ai_type: s.value === 'detail_on' ? '1' : null }),
+      fromQuery: (p) => ({
+        value: p.get('order') === 'date_d' ? 'detail_on' : 'detail_off',
+      }),
+      toQuery: (s) => ({ order: s.value === 'detail_on' ? 'date_d' : null }),
     },
     {
       name: 'range',
@@ -45,36 +49,44 @@
         { value: '1y', label: '1年' },
       ],
       footer: { id: 'current-scd', className: 'small' },
-      fromQuery: (p) => ({ value: p.get('scd') ? null : 'all', meta: { scd: p.get('scd') || null } }),
-      computeState: (v, h) => ({ value: v, meta: { scd: !v || v === 'all' ? null : h.resolveRangeScd(v) } }),
+      fromQuery: (p) => ({
+        value: p.get('scd') ? null : 'all',
+        meta: { scd: p.get('scd') || null },
+      }),
+      computeState: (v, h) => ({
+        value: v,
+        meta: { scd: !v || v === 'all' ? null : h.resolveRangeScd(v) },
+      }),
       toQuery: (s) => ({ scd: s.meta?.scd ?? null }),
       onRender: (panel, s) => {
         const el = panel.querySelector('#current-scd')
-        if (el) el.textContent = s.meta?.scd ? `開始日(scd): ${s.meta.scd}` : '開始日(scd): なし（全期間）'
+        if (el)
+          el.textContent = s.meta?.scd
+            ? `開始日(scd): ${s.meta.scd}`
+            : '開始日(scd): なし（全期間）'
       },
     },
   ]
 
-  const RANGE_MAP = { '1d': -1, '7d': -7, '1m': -1, '6m': -6, '1y': -12 }
+  const RANGE_MAP = { '1d': 1, '7d': 7, '1m': 30, '6m': 180, '1y': 365 }
 
   const dateHelpers = {
-    format: (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
-    addDays: (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n),
-    addMonths: (d, n) => {
-      const y = d.getFullYear(), m = d.getMonth(), day = d.getDate()
-      const end = new Date(y, m + n + 1, 0)
-      return new Date(end.getFullYear(), end.getMonth(), Math.min(day, end.getDate()))
-    },
     resolveRangeScd: (key) => {
-      const now = new Date(), v = RANGE_MAP[key]
-      return v ? dateHelpers.format(key.includes('d') ? dateHelpers.addDays(now, v) : dateHelpers.addMonths(now, v)) : null
+      const days = RANGE_MAP[key]
+      if (!days) return null
+      const d = new Date(Date.now() - days * 86400000)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(d.getDate()).padStart(2, '0')}`
     },
   }
 
   if (!CONFIG.matchPattern.test(location.pathname)) return
 
   const ctx = { panel: null, lastHref: location.href, state: {} }
-  const log = (...args) => CONFIG.debug && console.log(`[${CONFIG.logLabel}]`, ...args)
+  const log = (...args) =>
+    CONFIG.debug && console.log(`[${CONFIG.logLabel}]`, ...args)
 
   function ensurePanel() {
     let panel = document.getElementById(CONFIG.panelId)
@@ -131,7 +143,9 @@
     ensurePanel()
     const params = new URLSearchParams(location.search)
     SECTIONS.forEach((sec) => {
-      const read = sec.fromQuery ? sec.fromQuery(params, dateHelpers, ctx.state[sec.name]) : { value: null }
+      const read = sec.fromQuery
+        ? sec.fromQuery(params, dateHelpers, ctx.state[sec.name])
+        : { value: null }
       ctx.state[sec.name] = normalizeState(read)
     })
     applyState()
@@ -148,7 +162,9 @@
     })
     SECTIONS.forEach((sec) => {
       const curr = ctx.state[sec.name]
-      const comp = sec.computeState ? sec.computeState(inputs[sec.name], dateHelpers, curr) : { value: inputs[sec.name] }
+      const comp = sec.computeState
+        ? sec.computeState(inputs[sec.name], dateHelpers, curr)
+        : { value: inputs[sec.name] }
       if (comp !== undefined) ctx.state[sec.name] = normalizeState(comp)
     })
     applyState()
@@ -169,7 +185,12 @@
   function renderSections() {
     SECTIONS.forEach((sec) => {
       if (typeof sec.onRender === 'function') {
-        sec.onRender(ctx.panel, ctx.state[sec.name] || { value: null, meta: {} }, dateHelpers, ctx.state)
+        sec.onRender(
+          ctx.panel,
+          ctx.state[sec.name] || { value: null, meta: {} },
+          dateHelpers,
+          ctx.state
+        )
       }
     })
   }
@@ -197,7 +218,7 @@
         }
       }
     })
-    if (changed) {
+    if (changed && CONFIG.reloadOnChange) {
       log('navigate ->', url.toString())
       location.assign(url.toString())
     }
@@ -206,12 +227,19 @@
   function normalizeState(s) {
     if (s == null) return { value: null, meta: {} }
     if (typeof s !== 'object') return { value: s, meta: {} }
-    return { value: 'value' in s ? s.value : null, meta: s.meta && typeof s.meta === 'object' ? s.meta : {} }
+    return {
+      value: 'value' in s ? s.value : null,
+      meta: s.meta && typeof s.meta === 'object' ? s.meta : {},
+    }
   }
 
   function enableDrag(box, handle) {
     if (!handle) return
-    let startX, startY, startRight, startBottom, dragging = false
+    let startX,
+      startY,
+      startRight,
+      startBottom,
+      dragging = false
     handle.addEventListener('pointerdown', (e) => {
       dragging = true
       handle.setPointerCapture(e.pointerId)
@@ -226,7 +254,9 @@
       box.style.right = Math.max(8, startRight - (e.clientX - startX)) + 'px'
       box.style.bottom = Math.max(8, startBottom - (e.clientY - startY)) + 'px'
     })
-    const release = () => { dragging = false }
+    const release = () => {
+      dragging = false
+    }
     handle.addEventListener('pointerup', release)
     handle.addEventListener('pointercancel', release)
   }
