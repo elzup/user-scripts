@@ -11,8 +11,8 @@
 
 ;(function () {
   'use strict'
+
   const DEBUG = true
-  const log = (...a) => DEBUG && console.log('[QueryPanel]', ...a)
 
   const script = createQueryPanelScript({
     logLabel: 'QueryPanel',
@@ -124,105 +124,166 @@
   }
 
   function createQueryPanelScript(userConfig) {
-    const defaultPanel = {
-      id: 'query-panel',
-      title: 'Filters',
-      dragHandleText: 'Drag',
-      dragHandleTitle: 'Drag to move',
-      styles: '',
-    }
-    const config = {
-      match: () => true,
-      panel: defaultPanel,
-      sections: [],
-      pollInterval: 500,
-      stateFromQuery: () => ({}),
-      stateFromInputs: (inputs) => inputs,
-      computeUpdates: () => ({}),
-      renderState: () => {},
-      ...userConfig,
-      panel: { ...defaultPanel, ...(userConfig?.panel || {}) },
+    return new FloatingQueryPanel(userConfig)
+  }
+
+  class FloatingQueryPanel {
+    constructor(userConfig) {
+      const defaultPanel = {
+        id: 'query-panel',
+        title: 'Filters',
+        dragHandleText: 'Drag',
+        dragHandleTitle: 'Drag to move',
+        styles: '',
+      }
+
+      const defaults = {
+        logLabel: 'QueryPanel',
+        match: () => true,
+        pollInterval: 500,
+        panel: defaultPanel,
+        sections: [],
+        stateFromQuery: () => ({}),
+        stateFromInputs: (inputs) => ({ ...inputs }),
+        computeUpdates: () => ({}),
+        renderState: () => {},
+      }
+
+      const merged = {
+        ...defaults,
+        ...(userConfig || {}),
+      }
+
+      merged.panel = { ...defaultPanel, ...(userConfig?.panel || {}) }
+      merged.sections = Array.isArray(userConfig?.sections)
+        ? userConfig.sections.slice()
+        : defaults.sections
+
+      this.config = merged
+      this.log = createLogger(merged.logLabel)
+      this.panelNode = null
+      this.lastHref = location.href
+      this.intervalId = null
+      this.observer = null
+      this.handlePanelChange = this.handlePanelChange.bind(this)
     }
 
-    let panelNode = null
-    let lastHref = location.href
-
-    function boot() {
-      if (!config.match(location)) {
-        log('not target', location.pathname)
+    boot() {
+      if (!this.config.match(location)) {
+        this.log('not target', location.pathname)
         return
       }
 
       const start = () => {
-        panelNode = ensurePanel()
-        syncFromURL()
+        this.mount()
+        this.startObservers()
       }
 
       if (document.body) start()
       else document.addEventListener('DOMContentLoaded', start, { once: true })
-
-      setInterval(() => {
-        if (location.href !== lastHref) {
-          lastHref = location.href
-          log('url changed')
-          syncFromURL()
-        }
-      }, config.pollInterval)
-
-      const mo = new MutationObserver(() => {
-        if (!document.getElementById(config.panel.id) && document.body) {
-          log('reinsert')
-          panelNode = null
-          start()
-        }
-      })
-      mo.observe(document.documentElement, { childList: true, subtree: true })
-
-      return { disconnect: () => mo.disconnect() }
     }
 
-    function ensurePanel() {
-      let node = document.getElementById(config.panel.id)
-      if (node) {
-        panelNode = node
-        return node
+    mount() {
+      const node = this.ensurePanel()
+      if (node) this.syncFromURL()
+    }
+
+    ensurePanel() {
+      const existing = document.getElementById(this.config.panel.id)
+      if (existing) {
+        this.panelNode = existing
+        return existing
       }
       if (!document.body) return null
 
       ensureStyle(
-        config.panel.id,
-        defaultPanelCSS(config.panel.id) + config.panel.styles
+        this.config.panel.id,
+        defaultPanelCSS(this.config.panel.id) + (this.config.panel.styles || '')
       )
 
-      node = buildPanelElement(config)
-      panelNode = node
-      document.body.appendChild(node)
+      const node = buildPanelElement(this.config, this.log)
       enableDrag(node, node.querySelector('.btn'))
-      node.addEventListener('change', handleChange)
-      log('panel inserted')
+      node.addEventListener('change', this.handlePanelChange)
+      document.body.appendChild(node)
+      this.panelNode = node
+      this.log('panel inserted')
       return node
     }
 
-    function handleChange() {
-      const node = panelNode || document.getElementById(config.panel.id)
-      if (!node) return
-      const inputs = readInputs(node, config.sections)
-      const state = config.stateFromInputs(inputs) || inputs
-      config.renderState(node, state || {})
-      const updates = config.computeUpdates(state || {})
-      bulkSetQuery(updates)
+    startObservers() {
+      if (this.intervalId == null) {
+        this.intervalId = window.setInterval(() => {
+          if (location.href !== this.lastHref) {
+            this.lastHref = location.href
+            this.log('url changed')
+            this.syncFromURL()
+          }
+        }, this.config.pollInterval)
+      }
+
+      if (!this.observer) {
+        this.observer = new MutationObserver(() => {
+          if (!document.getElementById(this.config.panel.id) && document.body) {
+            this.log('reinsert')
+            this.panelNode = null
+            this.mount()
+          }
+        })
+
+        this.observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+        })
+      }
     }
 
-    function syncFromURL() {
-      const node = panelNode || document.getElementById(config.panel.id)
+    handlePanelChange() {
+      const node =
+        this.panelNode || document.getElementById(this.config.panel.id)
       if (!node) return
-      const params = getQuery()
-      const state = config.stateFromQuery(params) || {}
-      applyState(node, state, config.sections)
-      config.renderState(node, state)
+
+      const inputs = readInputs(node, this.config.sections)
+      const stateInputs = this.config.stateFromInputs({ ...inputs })
+      const state = stateInputs || inputs
+      this.config.renderState(node, state)
+      const updates = this.config.computeUpdates(state) || {}
+      this.applyQueryUpdates(updates)
     }
 
-    return { boot, syncFromURL }
+    syncFromURL() {
+      const node =
+        this.panelNode || document.getElementById(this.config.panel.id)
+      if (!node) return
+
+      const params = new URLSearchParams(location.search)
+      const state = this.config.stateFromQuery(params) || {}
+      applyState(node, state, this.config.sections)
+      this.config.renderState(node, state)
+    }
+
+    applyQueryUpdates(updates) {
+      const url = new URL(location.href)
+      for (const [key, value] of Object.entries(updates)) {
+        if (value == null || value === '') url.searchParams.delete(key)
+        else url.searchParams.set(key, value)
+      }
+      const next = url.toString()
+      this.log('navigate ->', next)
+      location.assign(next)
+    }
+  }
+
+  function createLogger(label) {
+    return (...args) => DEBUG && console.log(`[${label}]`, ...args)
+  }
+
+  function ensureStyle(id, css) {
+    const styleId = `style-${id}`
+    if (document.getElementById(styleId)) return
+    const style = document.createElement('style')
+    style.id = styleId
+    style.textContent = css
+    ;(document.head || document.documentElement).appendChild(style)
   }
 
   function defaultPanelCSS(id) {
@@ -242,16 +303,7 @@
     `
   }
 
-  function ensureStyle(id, css) {
-    const styleId = `style-${id}`
-    if (document.getElementById(styleId)) return
-    const s = document.createElement('style')
-    s.id = styleId
-    s.textContent = css
-    ;(document.head || document.documentElement).appendChild(s)
-  }
-
-  function buildPanelElement(config) {
+  function buildPanelElement(config, log) {
     const node = document.createElement('div')
     node.id = config.panel.id
 
@@ -268,42 +320,55 @@
     node.appendChild(bar)
 
     config.sections.forEach((section) => {
-      const group = document.createElement('div')
-      group.className = 'group'
-
-      const row = document.createElement('div')
-      row.className = 'row'
-
-      if (section.type === 'radio') {
-        section.options.forEach((option) => {
-          const label = document.createElement('label')
-          const input = document.createElement('input')
-          input.type = 'radio'
-          input.name = section.name
-          input.value = option.value
-          if (option.title) input.title = option.title
-          label.appendChild(input)
-          label.append(document.createTextNode(option.label))
-          row.appendChild(label)
-        })
-      } else {
-        log('unsupported section type', section.type)
-      }
-
-      group.appendChild(row)
-
-      if (section.footer) {
-        const footer = document.createElement('div')
-        footer.className = section.footer.className || ''
-        footer.id = section.footer.id
-        if (section.footer.text) footer.textContent = section.footer.text
-        group.appendChild(footer)
-      }
-
-      node.appendChild(group)
+      const group = buildSection(section, log)
+      if (group) node.appendChild(group)
     })
 
     return node
+  }
+
+  function buildSection(section, log) {
+    if (section.type === 'radio') {
+      return buildRadioSection(section)
+    }
+    log('unsupported section type', section.type)
+    return null
+  }
+
+  function buildRadioSection(section) {
+    const group = document.createElement('div')
+    group.className = 'group'
+
+    const row = document.createElement('div')
+    row.className = 'row'
+
+    section.options.forEach((option) => {
+      row.appendChild(buildRadioOption(section.name, option))
+    })
+
+    group.appendChild(row)
+
+    if (section.footer) {
+      const footer = document.createElement('div')
+      footer.className = section.footer.className || ''
+      footer.id = section.footer.id
+      if (section.footer.text) footer.textContent = section.footer.text
+      group.appendChild(footer)
+    }
+
+    return group
+  }
+
+  function buildRadioOption(name, option) {
+    const label = document.createElement('label')
+    const input = document.createElement('input')
+    input.type = 'radio'
+    input.name = name
+    input.value = option.value
+    if (option.title) input.title = option.title
+    label.appendChild(input)
+    label.append(document.createTextNode(option.label))
+    return label
   }
 
   function readInputs(node, sections) {
@@ -333,28 +398,28 @@
 
   function enableDrag(box, handle) {
     if (!handle) return
-    let sx = 0
-    let sy = 0
-    let ox = 16
-    let oy = 16
+    let startX = 0
+    let startY = 0
+    let startRight = 16
+    let startBottom = 16
     let dragging = false
 
-    handle.addEventListener('pointerdown', (e) => {
+    handle.addEventListener('pointerdown', (event) => {
       dragging = true
-      handle.setPointerCapture(e.pointerId)
-      sx = e.clientX
-      sy = e.clientY
+      handle.setPointerCapture(event.pointerId)
+      startX = event.clientX
+      startY = event.clientY
       const rect = box.getBoundingClientRect()
-      ox = window.innerWidth - rect.right
-      oy = window.innerHeight - rect.bottom
+      startRight = window.innerWidth - rect.right
+      startBottom = window.innerHeight - rect.bottom
     })
 
-    handle.addEventListener('pointermove', (e) => {
+    handle.addEventListener('pointermove', (event) => {
       if (!dragging) return
-      const dx = e.clientX - sx
-      const dy = e.clientY - sy
-      box.style.right = Math.max(8, ox - dx) + 'px'
-      box.style.bottom = Math.max(8, oy - dy) + 'px'
+      const deltaX = event.clientX - startX
+      const deltaY = event.clientY - startY
+      box.style.right = Math.max(8, startRight - deltaX) + 'px'
+      box.style.bottom = Math.max(8, startBottom - deltaY) + 'px'
     })
 
     const release = () => {
@@ -362,20 +427,5 @@
     }
     handle.addEventListener('pointerup', release)
     handle.addEventListener('pointercancel', release)
-  }
-
-  function bulkSetQuery(updates) {
-    const url = new URL(location.href)
-    for (const [key, value] of Object.entries(updates)) {
-      if (value == null || value === '') url.searchParams.delete(key)
-      else url.searchParams.set(key, value)
-    }
-    const next = url.toString()
-    log('navigate ->', next)
-    location.assign(next)
-  }
-
-  function getQuery() {
-    return new URLSearchParams(location.search)
   }
 })()
