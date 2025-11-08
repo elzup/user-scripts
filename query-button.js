@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Query button
 // @namespace    local.query.ui
-// @version      0.4.0
+// @version      0.5.0
 // @description  指定ページに設定ラジオを追加してURLクエリを更新
 // @match        *://*/*
 // @run-at       document-start
 // @grant        none
 // @noframes
+// @require      https://raw.githubusercontent.com/elzup/user-scripts/main/query-params-manager.js
 // ==/UserScript==
 
 ;(function () {
@@ -31,7 +32,7 @@
         { value: 'detail_on', label: '詳細あり' },
         { value: 'detail_off', label: '詳細なし', isDefault: true },
       ],
-      omitDefault: true, // デフォルト値を省略するか
+      omitDefault: true,
       fromQuery: (p) => ({
         value: p.get('order') === 'date_d' ? 'detail_on' : 'detail_off',
       }),
@@ -61,13 +62,6 @@
         meta: { scd: !v || v === 'all' ? null : h.resolveRangeScd(v) },
       }),
       toQuery: (s) => ({ scd: s.meta?.scd ?? null }),
-      onRender: (panel, s) => {
-        const el = panel.querySelector('#current-scd')
-        if (el)
-          el.textContent = s.meta?.scd
-            ? `開始日(scd): ${s.meta.scd}`
-            : '開始日(scd): なし（全期間）'
-      },
     },
   ]
 
@@ -78,21 +72,22 @@
       const days = RANGE_MAP[key]
       if (!days) return null
       const d = new Date(Date.now() - days * 86400000)
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
-        2,
-        '0'
-      )}-${String(d.getDate()).padStart(2, '0')}`
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     },
   }
 
   if (!CONFIG.matchPattern.test(location.pathname)) return
 
-  const ctx = { panel: null, lastHref: location.href, state: {} }
-  const log = (...args) =>
-    CONFIG.debug && console.log(`[${CONFIG.logLabel}]`, ...args)
+  const log = (...args) => CONFIG.debug && console.log(`[${CONFIG.logLabel}]`, ...args)
 
+  // QueryParamsManager のインスタンス化
+  const manager = new QueryParamsManager(SECTIONS, dateHelpers)
+
+  let panel = null
+
+  // UI層: パネル構築
   function ensurePanel() {
-    let panel = document.getElementById(CONFIG.panelId)
+    panel = document.getElementById(CONFIG.panelId)
     if (!panel) {
       insertStyle()
       panel = buildPanel()
@@ -104,7 +99,6 @@
       panel.addEventListener('change', handleChange)
       panel.dataset.bound = '1'
     }
-    ctx.panel = panel
     return panel
   }
 
@@ -112,12 +106,14 @@
     const div = document.createElement('div')
     div.id = CONFIG.panelId
     div.innerHTML = `<div class="bar"><h4>${CONFIG.panelTitle}</h4><span class="btn" title="${CONFIG.dragHandle.title}">${CONFIG.dragHandle.text}</span></div>`
+
     SECTIONS.forEach((sec) => {
       if (sec.type !== 'radio') return
       const group = document.createElement('div')
       group.className = 'group'
       const row = document.createElement('div')
       row.className = 'row'
+
       sec.options.forEach((opt) => {
         const lbl = document.createElement('label')
         const inp = document.createElement('input')
@@ -130,6 +126,7 @@
         row.appendChild(lbl)
       })
       group.appendChild(row)
+
       if (sec.footer) {
         const ft = document.createElement('div')
         ft.className = sec.footer.className || ''
@@ -142,118 +139,99 @@
     return div
   }
 
-  function syncFromURL() {
-    ensurePanel()
-    const params = new URLSearchParams(location.search)
-    SECTIONS.forEach((sec) => {
-      const read = sec.fromQuery
-        ? sec.fromQuery(params, dateHelpers, ctx.state[sec.name])
-        : { value: null }
-      ctx.state[sec.name] = normalizeState(read)
-    })
-    applyState()
-    renderSections()
-  }
-
-  function handleChange() {
-    const inputs = {}
-    SECTIONS.forEach((sec) => {
-      if (sec.type === 'radio') {
-        const sel = ctx.panel.querySelector(`input[name="${sec.name}"]:checked`)
-        inputs[sec.name] = sel ? sel.value : null
-      }
-    })
-    SECTIONS.forEach((sec) => {
-      const curr = ctx.state[sec.name]
-      const comp = sec.computeState
-        ? sec.computeState(inputs[sec.name], dateHelpers, curr)
-        : { value: inputs[sec.name] }
-      if (comp !== undefined) ctx.state[sec.name] = normalizeState(comp)
-    })
-    applyState()
-    renderSections()
-    updateURL()
-  }
-
-  function applyState() {
+  // UI層: 状態をUIに反映
+  function applyState(state) {
     SECTIONS.forEach((sec) => {
       if (sec.type !== 'radio') return
-      const st = ctx.state[sec.name] || { value: null }
-      ctx.panel.querySelectorAll(`input[name="${sec.name}"]`).forEach((inp) => {
+      const st = state[sec.name] || { value: null }
+      panel.querySelectorAll(`input[name="${sec.name}"]`).forEach((inp) => {
         inp.checked = st.value != null && inp.value === st.value
       })
     })
   }
 
-  function renderSections() {
-    if (typeof sec.onRender !== 'function') return
+  // UI層: カスタムレンダリング (onRender)
+  function renderSections(state) {
     SECTIONS.forEach((sec) => {
-      sec.onRender(
-        ctx.panel,
-        ctx.state[sec.name] || { value: null, meta: {} },
-        dateHelpers,
-        ctx.state
-      )
-    })
-  }
-
-  function updateURL() {
-    const url = new URL(location.href)
-    let changed = false
-    const updates = {}
-    SECTIONS.forEach((sec) => {
-      if (!sec.toQuery) return
-      const upd = sec.toQuery(ctx.state[sec.name], dateHelpers, ctx.state)
-      if (upd && typeof upd === 'object') {
-        Object.entries(upd).forEach(([key, val]) => {
-          // omitDefault が true で isDefault なオプションの場合は null に
-          if (sec.omitDefault && val != null) {
-            const defaultOpt = sec.options?.find((o) => o.isDefault)
-            if (defaultOpt && ctx.state[sec.name]?.value === defaultOpt.value) {
-              updates[key] = null
-              return
-            }
-          }
-          updates[key] = val
-        })
-      }
-    })
-    Object.entries(updates).forEach(([key, val]) => {
-      if (val == null || val === '') {
-        if (url.searchParams.has(key)) {
-          changed = true
-          url.searchParams.delete(key)
-        }
-      } else {
-        const next = String(val)
-        if (url.searchParams.get(key) !== next) {
-          changed = true
-          url.searchParams.set(key, next)
+      if (sec.name === 'range') {
+        const el = panel.querySelector('#current-scd')
+        if (el) {
+          const s = state[sec.name] || { meta: {} }
+          el.textContent = s.meta?.scd
+            ? `開始日(scd): ${s.meta.scd}`
+            : '開始日(scd): なし（全期間）'
         }
       }
     })
-    if (changed && CONFIG.reloadOnChange) {
-      log('navigate ->', url.toString())
-      location.assign(url.toString())
-    }
   }
 
-  function normalizeState(s) {
-    if (s == null) return { value: null, meta: {} }
-    if (typeof s !== 'object') return { value: s, meta: {} }
-    return {
-      value: 'value' in s ? s.value : null,
-      meta: s.meta && typeof s.meta === 'object' ? s.meta : {},
+  // UI層: 入力変更ハンドラ
+  function handleChange() {
+    const inputs = {}
+    SECTIONS.forEach((sec) => {
+      if (sec.type === 'radio') {
+        const sel = panel.querySelector(`input[name="${sec.name}"]:checked`)
+        inputs[sec.name] = sel ? sel.value : null
+      }
+    })
+    manager.computeStates(inputs)
+  }
+
+  // Manager のイベント購読
+  manager.on('change', (state) => {
+    applyState(state)
+    renderSections(state)
+  })
+
+  manager.on('urlUpdate', (url) => {
+    if (CONFIG.reloadOnChange) {
+      log('navigate ->', url)
+      location.assign(url)
     }
+  })
+
+  // URL同期からの初期化
+  function syncFromURL() {
+    ensurePanel()
+    manager.syncFromURL()
+  }
+
+  // URL変更を監視してリロードなしで同期
+  function handleChange() {
+    const inputs = {}
+    SECTIONS.forEach((sec) => {
+      if (sec.type === 'radio') {
+        const sel = panel.querySelector(`input[name="${sec.name}"]:checked`)
+        inputs[sec.name] = sel ? sel.value : null
+      }
+    })
+    manager.computeStates(inputs)
+    const updates = manager.generateQueryUpdates()
+    manager.updateURL(updates)
+  }
+
+  function startWatchers() {
+    setInterval(() => {
+      if (location.href === manager.lastHref) return
+      manager.lastHref = location.href
+      log('url changed')
+      ensurePanel()
+      syncFromURL()
+    }, CONFIG.pollInterval)
+
+    new MutationObserver(() => {
+      if (!document.getElementById(CONFIG.panelId) && document.body) {
+        log('reinsert')
+        ensurePanel()
+        syncFromURL()
+      }
+    }).observe(document.documentElement, { childList: true, subtree: true })
   }
 
   function enableDrag(box, handle) {
     if (!handle) return
-    let startX,
-      startY,
-      startRight,
-      startBottom,
-      dragging = false
+    let startX, startY, startRight, startBottom, dragging = false
+
     handle.addEventListener('pointerdown', (e) => {
       dragging = true
       handle.setPointerCapture(e.pointerId)
@@ -263,14 +241,14 @@
       startRight = window.innerWidth - rect.right
       startBottom = window.innerHeight - rect.bottom
     })
+
     handle.addEventListener('pointermove', (e) => {
       if (!dragging) return
       box.style.right = Math.max(8, startRight - (e.clientX - startX)) + 'px'
       box.style.bottom = Math.max(8, startBottom - (e.clientY - startY)) + 'px'
     })
-    const release = () => {
-      dragging = false
-    }
+
+    const release = () => { dragging = false }
     handle.addEventListener('pointerup', release)
     handle.addEventListener('pointercancel', release)
   }
@@ -294,24 +272,6 @@
       #${CONFIG.panelId} .btn{cursor:grab;padding:2px 8px;border:1px solid rgba(255,255,255,.15);border-radius:8px}
     `
     ;(document.head || document.documentElement).appendChild(style)
-  }
-
-  function startWatchers() {
-    setInterval(() => {
-      if (location.href === ctx.lastHref) return
-      ctx.lastHref = location.href
-      log('url changed')
-      ensurePanel()
-      syncFromURL()
-    }, CONFIG.pollInterval)
-
-    new MutationObserver(() => {
-      if (!document.getElementById(CONFIG.panelId) && document.body) {
-        log('reinsert')
-        ensurePanel()
-        syncFromURL()
-      }
-    }).observe(document.documentElement, { childList: true, subtree: true })
   }
 
   const start = () => {
