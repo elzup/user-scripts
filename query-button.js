@@ -16,7 +16,7 @@
     debug: true,
     logLabel: 'DetailRange',
     pollInterval: 500,
-    panelId: 'query-ai-range-fab',
+    panelId: 'query-config-fab',
     panelTitle: '詳細 / 期間',
     matchPattern: /\/tags\/[^/]+\/artworks(?:\/|$)/i,
     dragHandle: { text: 'ドラッグ', title: 'ドラッグで移動' },
@@ -27,15 +27,18 @@
     {
       name: 'detail',
       type: 'radio',
-      queryKey: 'order',
       options: [
         { value: 'detail_on', label: '詳細あり' },
         { value: 'detail_off', label: '詳細なし', isDefault: true },
       ],
+      omitDefault: true, // デフォルト値を省略するか
       fromQuery: (p) => ({
         value: p.get('order') === 'date_d' ? 'detail_on' : 'detail_off',
       }),
-      toQuery: (s) => ({ order: s.value === 'detail_on' ? 'date_d' : null }),
+      toQuery: (s) => {
+        const val = s.value === 'detail_on' ? 'date_d' : 'date'
+        return { order: val }
+      },
     },
     {
       name: 'range',
@@ -183,15 +186,14 @@
   }
 
   function renderSections() {
+    if (typeof sec.onRender !== 'function') return
     SECTIONS.forEach((sec) => {
-      if (typeof sec.onRender === 'function') {
-        sec.onRender(
-          ctx.panel,
-          ctx.state[sec.name] || { value: null, meta: {} },
-          dateHelpers,
-          ctx.state
-        )
-      }
+      sec.onRender(
+        ctx.panel,
+        ctx.state[sec.name] || { value: null, meta: {} },
+        dateHelpers,
+        ctx.state
+      )
     })
   }
 
@@ -202,7 +204,19 @@
     SECTIONS.forEach((sec) => {
       if (!sec.toQuery) return
       const upd = sec.toQuery(ctx.state[sec.name], dateHelpers, ctx.state)
-      if (upd && typeof upd === 'object') Object.assign(updates, upd)
+      if (upd && typeof upd === 'object') {
+        Object.entries(upd).forEach(([key, val]) => {
+          // omitDefault が true で isDefault なオプションの場合は null に
+          if (sec.omitDefault && val != null) {
+            const defaultOpt = sec.options?.find((o) => o.isDefault)
+            if (defaultOpt && ctx.state[sec.name]?.value === defaultOpt.value) {
+              updates[key] = null
+              return
+            }
+          }
+          updates[key] = val
+        })
+      }
     })
     Object.entries(updates).forEach(([key, val]) => {
       if (val == null || val === '') {
