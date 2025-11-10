@@ -9,7 +9,6 @@
 
 // パラメータ変更監視用
 const listeners = {}
-let lastHref = location.href
 let watcherStarted = false
 
 /**
@@ -54,6 +53,9 @@ function writeParam(key, value, reload = false) {
   const newUrl = url.toString()
   if (reload) {
     location.assign(newUrl)
+  } else {
+    // リロードなしの場合は history.replaceState を使う
+    history.replaceState(null, '', newUrl)
   }
   return newUrl
 }
@@ -88,6 +90,9 @@ function updateParams(updates, reload = false) {
   const newUrl = url.toString()
   if (reload) {
     location.assign(newUrl)
+  } else {
+    // リロードなしの場合は history.replaceState を使う
+    history.replaceState(null, '', newUrl)
   }
   return newUrl
 }
@@ -96,10 +101,9 @@ function updateParams(updates, reload = false) {
  * パラメータの変更を監視
  * @param {string} key - 監視するパラメータ名
  * @param {Function} callback - (newValue, oldValue) => void
- * @param {number} pollInterval - ポーリング間隔（ミリ秒）
  * @returns {Function} 監視を停止する関数
  */
-function onChangeParam(key, callback, pollInterval = 500) {
+function onChangeParam(key, callback) {
   if (!listeners[key]) {
     listeners[key] = []
   }
@@ -107,7 +111,7 @@ function onChangeParam(key, callback, pollInterval = 500) {
 
   // 初回監視開始
   if (!watcherStarted) {
-    startWatcher(pollInterval)
+    startWatcher()
   }
 
   // アンサブスクライブ関数を返す
@@ -122,16 +126,13 @@ function onChangeParam(key, callback, pollInterval = 500) {
 /**
  * URL変更を監視してリスナーを呼び出す
  */
-function startWatcher(interval) {
+function startWatcher() {
   if (watcherStarted) return
   watcherStarted = true
 
-  const prevParams = new URLSearchParams(location.search)
+  let prevParams = new URLSearchParams(location.search)
 
-  setInterval(() => {
-    if (location.href === lastHref) return
-    lastHref = location.href
-
+  const checkChanges = () => {
     const currentParams = new URLSearchParams(location.search)
 
     Object.keys(listeners).forEach((key) => {
@@ -140,10 +141,28 @@ function startWatcher(interval) {
 
       if (oldValue !== newValue) {
         listeners[key].forEach((callback) => callback(newValue, oldValue))
-        prevParams.set(key, newValue)
       }
     })
-  }, interval)
+
+    prevParams = currentParams
+  }
+
+  // ブラウザバック/フォワード
+  window.addEventListener('popstate', checkChanges)
+
+  // history.pushState / replaceState を監視
+  const originalPushState = history.pushState
+  const originalReplaceState = history.replaceState
+
+  history.pushState = function (...args) {
+    originalPushState.apply(this, args)
+    checkChanges()
+  }
+
+  history.replaceState = function (...args) {
+    originalReplaceState.apply(this, args)
+    checkChanges()
+  }
 }
 
 // Export
