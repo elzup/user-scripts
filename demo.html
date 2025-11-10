@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Query Params Manager Demo</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+</head>
+<body>
+  <main class="container">
+    <h1>Query Params Manager Demo</h1>
+
+    <section>
+      <h2>現在のURL</h2>
+      <code id="url" style="display:block;padding:1rem;background:#f0f0f0"></code>
+    </section>
+
+    <section>
+      <h2>q パラメータ（検索文字）</h2>
+      <button onclick="setQ('test')">q=test</button>
+      <button onclick="setQ('hello')">q=hello</button>
+      <button onclick="setQ('日本語')">q=日本語</button>
+      <button onclick="setQ(null)">削除</button>
+    </section>
+
+    <section>
+      <h2>page パラメータ（数値）</h2>
+      <button onclick="incrementPage()">page++</button>
+      <button onclick="decrementPage()">page--</button>
+      <button onclick="setPage(1)">page=1</button>
+      <button onclick="setPage(null)">削除</button>
+      <p>現在: <strong id="pageValue">-</strong></p>
+    </section>
+
+    <section>
+      <h2>一括操作</h2>
+      <button onclick="setBatch()">q=batch&page=5</button>
+      <button onclick="clearAll()">すべて削除</button>
+      <button onclick="reload()">リロード</button>
+    </section>
+
+    <section>
+      <h2>ログ</h2>
+      <pre id="log" style="max-height:300px;overflow:auto;background:#222;color:#0f0;padding:1rem;font-size:12px"></pre>
+    </section>
+  </main>
+
+  <script src="query-params-manager.js"></script>
+  <script>
+    (function() {
+      const { readParam, writeParam, updateParams, onChangeParam } = QueryParamsUtils
+
+      function log(msg) {
+        const el = document.getElementById('log')
+        el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`
+        el.scrollTop = el.scrollHeight
+      }
+
+      function updateUrl() {
+        document.getElementById('url').textContent = location.href
+      }
+
+      function updatePageDisplay() {
+        const page = readParam('page')
+        document.getElementById('pageValue').textContent = page || '(なし)'
+      }
+
+      // q パラメータ
+      window.setQ = (val) => {
+        writeParam('q', val)
+        log(`q = "${val}"`)
+      }
+
+      // page パラメータ
+      window.setPage = (val) => {
+        writeParam('page', val)
+        updatePageDisplay()
+        log(`page = ${val}`)
+      }
+
+      window.incrementPage = () => {
+        const current = parseInt(readParam('page') || '0')
+        const next = current + 1
+        writeParam('page', next)
+        updatePageDisplay()
+        log(`page++ = ${next}`)
+      }
+
+      window.decrementPage = () => {
+        const current = parseInt(readParam('page') || '0')
+        const next = Math.max(0, current - 1)
+        writeParam('page', next || null)
+        updatePageDisplay()
+        log(`page-- = ${next}`)
+      }
+
+      // 一括操作
+      window.setBatch = () => {
+        updateParams({ q: 'batch', page: '5' })
+        updatePageDisplay()
+        log('一括設定: q=batch, page=5')
+      }
+
+      window.clearAll = () => {
+        updateParams({ q: null, page: null })
+        updatePageDisplay()
+        log('すべて削除')
+      }
+
+      window.reload = () => {
+        writeParam('q', readParam('q'), true)
+      }
+
+      // 監視
+      onChangeParam('q', (n, o) => log(`[監視] q: "${o}" → "${n}"`))
+      onChangeParam('page', (n, o) => {
+        log(`[監視] page: "${o}" → "${n}"`)
+        updatePageDisplay()
+      })
+
+      setInterval(updateUrl, 100)
+      updateUrl()
+      updatePageDisplay()
+      log('デモ起動')
+    })()
+  </script>
+</body>
+</html>
