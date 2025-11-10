@@ -1,152 +1,160 @@
 /**
  * Query Params Manager
- * URLクエリパラメータと状態を同期する軽量ライブラリ
+ * URLクエリパラメータと状態を同期するユーティリティ関数群
  *
- * @version 1.0.0
+ * @version 3.0.0
  * @license MIT
- * @description 状態管理とURL同期のみに責務を絞った設計
+ * @description シンプルなキー単位の読み書き
  */
 
-class QueryParamsManager {
-  constructor(sections, helpers = {}) {
-    this.sections = sections
-    this.helpers = helpers
-    this.state = {}
-    this.listeners = { change: [], urlUpdate: [] }
-    this.lastHref = location.href
+// パラメータ変更監視用
+const listeners = {}
+let lastHref = location.href
+let watcherStarted = false
+
+/**
+ * URLクエリパラメータから値を読み取る
+ * @param {string} key - パラメータ名
+ * @param {Function} parser - (value: string|null) => any の変換関数
+ * @param {string} url - デフォルトは現在のURL
+ * @returns {*} 読み取った値
+ */
+function readParam(key, parser, url = location.href) {
+  const params = new URLSearchParams(url.split('?')[1] || '')
+  const value = params.get(key)
+  return parser ? parser(value) : value
+}
+
+/**
+ * URLクエリパラメータに値を書き込む（URL更新＋オプションでリロード）
+ * @param {string} key - パラメータ名
+ * @param {string|null} value - 値（null で削除）
+ * @param {boolean} reload - true の場合、即座にリロード
+ * @returns {string|null} 新しいURL、または変更なしの場合 null
+ */
+function writeParam(key, value, reload = false) {
+  const url = new URL(location.href)
+  let changed = false
+
+  if (value == null || value === '') {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key)
+      changed = true
+    }
+  } else {
+    const next = String(value)
+    if (url.searchParams.get(key) !== next) {
+      url.searchParams.set(key, next)
+      changed = true
+    }
   }
 
-  /**
-   * URLから状態を読み取る
-   */
-  syncFromURL() {
-    const params = new URLSearchParams(location.search)
-    this.sections.forEach((sec) => {
-      const read = sec.fromQuery
-        ? sec.fromQuery(params, this.helpers, this.state[sec.name])
-        : { value: null }
-      this.state[sec.name] = this.normalizeState(read)
-    })
-    this.emit('change', this.state)
+  if (!changed) return null
+
+  const newUrl = url.toString()
+  if (reload) {
+    location.assign(newUrl)
+  }
+  return newUrl
+}
+
+/**
+ * 複数のクエリパラメータを一括更新
+ * @param {Object} updates - { key: value }
+ * @param {boolean} reload - true の場合、即座にリロード
+ * @returns {string|null} 新しいURL、または変更なしの場合 null
+ */
+function updateParams(updates, reload = false) {
+  const url = new URL(location.href)
+  let changed = false
+
+  Object.entries(updates).forEach(([key, val]) => {
+    if (val == null || val === '') {
+      if (url.searchParams.has(key)) {
+        changed = true
+        url.searchParams.delete(key)
+      }
+    } else {
+      const next = String(val)
+      if (url.searchParams.get(key) !== next) {
+        changed = true
+        url.searchParams.set(key, next)
+      }
+    }
+  })
+
+  if (!changed) return null
+
+  const newUrl = url.toString()
+  if (reload) {
+    location.assign(newUrl)
+  }
+  return newUrl
+}
+
+/**
+ * パラメータの変更を監視
+ * @param {string} key - 監視するパラメータ名
+ * @param {Function} callback - (newValue, oldValue) => void
+ * @param {number} pollInterval - ポーリング間隔（ミリ秒）
+ * @returns {Function} 監視を停止する関数
+ */
+function onChangeParam(key, callback, pollInterval = 500) {
+  if (!listeners[key]) {
+    listeners[key] = []
+  }
+  listeners[key].push(callback)
+
+  // 初回監視開始
+  if (!watcherStarted) {
+    startWatcher(pollInterval)
   }
 
-  /**
-   * 入力値から状態を計算
-   */
-  computeStates(inputs) {
-    this.sections.forEach((sec) => {
-      const curr = this.state[sec.name]
-      const comp = sec.computeState
-        ? sec.computeState(inputs[sec.name], this.helpers, curr)
-        : { value: inputs[sec.name] }
-      if (comp !== undefined) {
-        this.state[sec.name] = this.normalizeState(comp)
+  // アンサブスクライブ関数を返す
+  return () => {
+    const index = listeners[key].indexOf(callback)
+    if (index > -1) {
+      listeners[key].splice(index, 1)
+    }
+  }
+}
+
+/**
+ * URL変更を監視してリスナーを呼び出す
+ */
+function startWatcher(interval) {
+  if (watcherStarted) return
+  watcherStarted = true
+
+  const prevParams = new URLSearchParams(location.search)
+
+  setInterval(() => {
+    if (location.href === lastHref) return
+    lastHref = location.href
+
+    const currentParams = new URLSearchParams(location.search)
+
+    Object.keys(listeners).forEach((key) => {
+      const oldValue = prevParams.get(key)
+      const newValue = currentParams.get(key)
+
+      if (oldValue !== newValue) {
+        listeners[key].forEach((callback) => callback(newValue, oldValue))
+        prevParams.set(key, newValue)
       }
     })
-    this.emit('change', this.state)
-  }
-
-  /**
-   * 状態からURLクエリパラメータを生成
-   */
-  generateQueryUpdates() {
-    const updates = {}
-    this.sections.forEach((sec) => {
-      if (!sec.toQuery) return
-      const upd = sec.toQuery(this.state[sec.name], this.helpers, this.state)
-      if (upd && typeof upd === 'object') {
-        Object.entries(upd).forEach(([key, val]) => {
-          // omitDefault が true で isDefault なオプションの場合は null に
-          if (sec.omitDefault && val != null) {
-            const defaultOpt = sec.options?.find((o) => o.isDefault)
-            if (
-              defaultOpt &&
-              this.state[sec.name]?.value === defaultOpt.value
-            ) {
-              updates[key] = null
-              return
-            }
-          }
-          updates[key] = val
-        })
-      }
-    })
-    return updates
-  }
-
-  /**
-   * URLを更新（リロードなし）
-   */
-  updateURL(updates) {
-    const url = new URL(location.href)
-    let changed = false
-
-    Object.entries(updates).forEach(([key, val]) => {
-      if (val == null || val === '') {
-        if (url.searchParams.has(key)) {
-          changed = true
-          url.searchParams.delete(key)
-        }
-      } else {
-        const next = String(val)
-        if (url.searchParams.get(key) !== next) {
-          changed = true
-          url.searchParams.set(key, next)
-        }
-      }
-    })
-
-    if (changed) {
-      this.emit('urlUpdate', url.toString())
-      return url.toString()
-    }
-    return null
-  }
-
-  /**
-   * 状態の正規化
-   */
-  normalizeState(s) {
-    if (s == null) return { value: null, meta: {} }
-    if (typeof s !== 'object') return { value: s, meta: {} }
-    return {
-      value: 'value' in s ? s.value : null,
-      meta: s.meta && typeof s.meta === 'object' ? s.meta : {},
-    }
-  }
-
-  /**
-   * イベントリスナーを登録
-   * @param {string} event - 'change' or 'urlUpdate'
-   * @param {Function} callback
-   */
-  on(event, callback) {
-    if (this.listeners[event]) {
-      this.listeners[event].push(callback)
-    }
-  }
-
-  /**
-   * イベントを発火
-   */
-  emit(event, data) {
-    if (this.listeners[event]) {
-      this.listeners[event].forEach((cb) => cb(data))
-    }
-  }
-
-  /**
-   * 現在の状態を取得
-   */
-  getState(name) {
-    return name ? this.state[name] : this.state
-  }
+  }, interval)
 }
 
 // Export
-if (typeof module !== 'undefined' && module.exports) {
-  module.exports = QueryParamsManager
+const QueryParamsUtils = {
+  readParam,
+  writeParam,
+  updateParams,
+  onChangeParam,
 }
-if (typeof window !== 'undefined') {
-  window.QueryParamsManager = QueryParamsManager
-}
+
+if (typeof module !== 'undefined' && module.exports)
+  module.exports = QueryParamsUtils
+
+if (typeof window !== 'undefined') window.QueryParamsUtils = QueryParamsUtils

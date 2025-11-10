@@ -79,11 +79,11 @@
   if (!CONFIG.matchPattern.test(location.pathname)) return
 
   const log = (...args) => CONFIG.debug && console.log(`[${CONFIG.logLabel}]`, ...args)
-
-  // QueryParamsManager のインスタンス化
-  const manager = new QueryParamsManager(SECTIONS, dateHelpers)
+  const { readQueryState, writeQueryUpdates, computeState: compute, applyQueryUpdates } = QueryParamsUtils
 
   let panel = null
+  let state = {}
+  let lastHref = location.href
 
   // UI層: パネル構築
   function ensurePanel() {
@@ -140,7 +140,7 @@
   }
 
   // UI層: 状態をUIに反映
-  function applyState(state) {
+  function applyState() {
     SECTIONS.forEach((sec) => {
       if (sec.type !== 'radio') return
       const st = state[sec.name] || { value: null }
@@ -150,8 +150,8 @@
     })
   }
 
-  // UI層: カスタムレンダリング (onRender)
-  function renderSections(state) {
+  // UI層: カスタムレンダリング
+  function renderSections() {
     SECTIONS.forEach((sec) => {
       if (sec.name === 'range') {
         const el = panel.querySelector('#current-scd')
@@ -165,38 +165,16 @@
     })
   }
 
-  // UI層: 入力変更ハンドラ
-  function handleChange() {
-    const inputs = {}
-    SECTIONS.forEach((sec) => {
-      if (sec.type === 'radio') {
-        const sel = panel.querySelector(`input[name="${sec.name}"]:checked`)
-        inputs[sec.name] = sel ? sel.value : null
-      }
-    })
-    manager.computeStates(inputs)
-  }
-
-  // Manager のイベント購読
-  manager.on('change', (state) => {
-    applyState(state)
-    renderSections(state)
-  })
-
-  manager.on('urlUpdate', (url) => {
-    if (CONFIG.reloadOnChange) {
-      log('navigate ->', url)
-      location.assign(url)
-    }
-  })
-
-  // URL同期からの初期化
+  // URLから状態を同期
   function syncFromURL() {
     ensurePanel()
-    manager.syncFromURL()
+    const params = new URLSearchParams(location.search)
+    state = readQueryState(params, SECTIONS, dateHelpers)
+    applyState()
+    renderSections()
   }
 
-  // URL変更を監視してリロードなしで同期
+  // UI変更ハンドラ
   function handleChange() {
     const inputs = {}
     SECTIONS.forEach((sec) => {
@@ -205,15 +183,24 @@
         inputs[sec.name] = sel ? sel.value : null
       }
     })
-    manager.computeStates(inputs)
-    const updates = manager.generateQueryUpdates()
-    manager.updateURL(updates)
+
+    state = compute(inputs, SECTIONS, state, dateHelpers)
+    applyState()
+    renderSections()
+
+    const updates = writeQueryUpdates(state, SECTIONS, dateHelpers)
+    const newUrl = applyQueryUpdates(updates)
+
+    if (newUrl && CONFIG.reloadOnChange) {
+      log('navigate ->', newUrl)
+      location.assign(newUrl)
+    }
   }
 
   function startWatchers() {
     setInterval(() => {
-      if (location.href === manager.lastHref) return
-      manager.lastHref = location.href
+      if (location.href === lastHref) return
+      lastHref = location.href
       log('url changed')
       ensurePanel()
       syncFromURL()
